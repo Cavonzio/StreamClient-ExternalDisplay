@@ -24,6 +24,9 @@ Interactive grid with horizontal scrolling timeline, pinned channel column, day 
 ### Live TV
 Browse channels with icons and start streaming with a single tap. Channels are searchable and support server-defined groups and profiles.
 
+### Favorites (iPhone / iPad)
+Mark the channels you watch most as favorites. Tap the heart on a channel card in **Channels**, or long-press a channel's logo in the **Guide** (favorites carry a small heart there). Both places offer **Add to Favorites** / **Remove from Favorites** in the long-press menu. The **Favorites** tab, right below Channels, lists them in the same grid, with search. Favorites are stored on the device and are not synced through iCloud.
+
 ### Recordings
 View completed, in-progress, and scheduled recordings. Resume playback from where you left off. Schedule or cancel recordings from anywhere in the app. Recordings show file size, duration, and quality details.
 
@@ -43,6 +46,15 @@ Hardware-accelerated playback powered by MPV with Metal rendering. Features incl
 - Playback statistics overlay (FPS, bitrate, codec, dropped frames)
 - Picture-in-Picture (iOS/iPadOS)
 - Resume position tracking for recordings
+
+### External Display (iPhone / iPad, experimental)
+Connect the device to a TV (USB-C/HDMI adapter, or AirPlay) **before starting playback**: the video plays full screen on the TV while the iPhone or iPad keeps the player controls on a black background.
+
+- It uses the pixel-buffer renderer, which is the default on iOS. When a display is connected the app switches to it automatically; the Metal and OpenGL renderers cannot be shown twice.
+- The app needs an external-display scene in its `Info.plist`. The GitHub Actions workflow below adds it to the built app (the `external_display` input, shown as the "Abilita lo schermo esterno" checkbox, on by default).
+- While no stream is playing, the TV shows an idle "StreamClient" screen instead of mirroring the device.
+- If the scene is not created, iOS falls back to normal screen mirroring.
+- The scene also turns on support for multiple scenes, so iPadOS may let you open more than one app window.
 
 ### Sport Detection
 Automatic sport icon recognition for 40+ sports from program metadata. Covers team sports, individual sports, motorsports, combat sports, winter sports, and water sports.
@@ -77,7 +89,7 @@ Explore the full app without a server. Provides 15 simulated channels across 5 g
 
 | Platform | Minimum Version |
 |----------|----------------|
-| iOS / iPadOS | 26.0+ |
+| iOS / iPadOS | 26.0+ (16.0+ with the iOS 16 build described below) |
 | tvOS     | 26.0+ |
 | macOS    | 26.0+ |
 
@@ -116,6 +128,34 @@ For Dispatcharr users, access depends on `user_level`:
 4. Build and run (`Cmd+R`)
 
 [MPVKit](https://github.com/mpvkit/MPVKit) is fetched automatically by Swift Package Manager on first build.
+
+### iOS 16 build without a Mac (GitHub Actions)
+
+This fork can produce an unsigned IPA for iPhones and iPads on iOS 16 and later, entirely from the browser, using a GitHub-hosted macOS runner.
+
+The patch `ios16-external-display.patch` adds, on top of the upstream code:
+
+- **iOS 16 compatibility.** The deployment target is lowered to 16.0 by the workflow, and the SwiftUI APIs that only exist on iOS 17/18 are replaced or guarded: the two- and zero-parameter `onChange`, `onScrollGeometryChange` (the guide grid now reads the enclosing `UIScrollView`), `UnevenRoundedRectangle`, `Group(subviews:)`, `Text.foregroundStyle`, `safeAreaPadding`, `scrollBounceBehavior`, `presentationBackground` and `presentationCompactAdaptation`.
+- **External display** support (see above).
+- **Favorites** (see above).
+
+To build:
+
+1. Fork this repository on GitHub and enable Actions on the fork.
+2. Upload `ios16-external-display.patch` to the root of the fork.
+3. Add `.github/workflows/build-ios16.yml` to the fork.
+4. Open **Actions → Build IPA (NextPVR, iOS 16 + schermo esterno) → Run workflow**.
+5. When the run finishes, download the **risultato** artifact. It contains `StreamClient-nextpvr-ios16.ipa`, `build.log` and `firma.txt`.
+
+The workflow applies the patch, creates `Configs/Secret.xcconfig` from the bundle ID prefix you enter, builds the **NextPVR** scheme for iOS with `IPHONEOS_DEPLOYMENT_TARGET=16.0` and code signing disabled, adds the external-display scene to the app's `Info.plist`, and zips the app into an IPA. `firma.txt` lists the code signature and entitlements of the app and its frameworks.
+
+The IPA is unsigned: install it with TrollStore, or sign it with AltStore or Sideloadly. With a free Apple ID the signature lasts 7 days.
+
+Known limitations of the unsigned build:
+
+- iCloud sync and the Wi-Fi name access need entitlements that an unsigned build does not carry, so they are most likely unavailable.
+- On some devices the app only launches with **Developer Mode** enabled. The cause is still being looked into; `firma.txt` is there to check whether the app carries the `get-task-allow` entitlement.
+- The build has not been tested on every device. Reports of build errors or crashes are welcome; attach the `build.log`.
 
 ## License
 
