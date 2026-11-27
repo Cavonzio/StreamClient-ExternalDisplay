@@ -274,10 +274,10 @@ index 0000000..1e0bf26
 +}
 diff --git a/NexusPVR/Core/Services/FavoriteChannelsStore.swift b/NexusPVR/Core/Services/FavoriteChannelsStore.swift
 new file mode 100644
-index 0000000..ce36767
+index 0000000..1a9bf68
 --- /dev/null
 +++ b/NexusPVR/Core/Services/FavoriteChannelsStore.swift
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,43 @@
 +//
 +//  FavoriteChannelsStore.swift
 +//  nextpvr-apple-client
@@ -286,6 +286,7 @@ index 0000000..ce36767
 +//  UserDefaults, as a set of channel IDs.
 +//
 +
++import Combine
 +import Foundation
 +
 +@MainActor
