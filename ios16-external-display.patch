@@ -272,6 +272,54 @@ index 0000000..1e0bf26
 +        return path
 +    }
 +}
+diff --git a/NexusPVR/Core/Services/FavoriteChannelsStore.swift b/NexusPVR/Core/Services/FavoriteChannelsStore.swift
+new file mode 100644
+index 0000000..ce36767
+--- /dev/null
++++ b/NexusPVR/Core/Services/FavoriteChannelsStore.swift
+@@ -0,0 +1,42 @@
++//
++//  FavoriteChannelsStore.swift
++//  nextpvr-apple-client
++//
++//  The channels the user marked as favorites. Kept on this device, in
++//  UserDefaults, as a set of channel IDs.
++//
++
++import Foundation
++
++@MainActor
++final class FavoriteChannelsStore: ObservableObject {
++    static let shared = FavoriteChannelsStore()
++
++    @Published private(set) var channelIds: Set<Int>
++
++    private let defaults: UserDefaults
++    private let storageKey = "favoriteChannelIds"
++
++    init(defaults: UserDefaults = .standard) {
++        self.defaults = defaults
++        let saved = defaults.array(forKey: storageKey) as? [Int] ?? []
++        channelIds = Set(saved)
++    }
++
++    func isFavorite(_ channelId: Int) -> Bool {
++        channelIds.contains(channelId)
++    }
++
++    func setFavorite(_ isFavorite: Bool, channelId: Int) {
++        if isFavorite {
++            channelIds.insert(channelId)
++        } else {
++            channelIds.remove(channelId)
++        }
++        defaults.set(channelIds.sorted(), forKey: storageKey)
++    }
++
++    func toggle(_ channelId: Int) {
++        setFavorite(!isFavorite(channelId), channelId: channelId)
++    }
++}
 diff --git a/NexusPVR/Design/Midnight/MidnightActionStrip.swift b/NexusPVR/Design/Midnight/MidnightActionStrip.swift
 index 517841d..e268edb 100644
 --- a/NexusPVR/Design/Midnight/MidnightActionStrip.swift
@@ -370,10 +418,83 @@ index ba640a6..2999a34 100644
                  if presented == nil, item != nil {
                      item = nil
 diff --git a/NexusPVR/Features/Channels/ChannelsView.swift b/NexusPVR/Features/Channels/ChannelsView.swift
-index be402b7..abb392a 100644
+index be402b7..22cbd34 100644
 --- a/NexusPVR/Features/Channels/ChannelsView.swift
 +++ b/NexusPVR/Features/Channels/ChannelsView.swift
-@@ -178,7 +178,7 @@ struct ChannelsView: View {
+@@ -16,6 +16,9 @@ struct ChannelsView: View {
+     @EnvironmentObject private var client: PVRClient
+     @EnvironmentObject private var appState: AppState
+     @EnvironmentObject private var epgCache: EPGCache
++    @ObservedObject private var favorites = FavoriteChannelsStore.shared
++    /// True on the Favorites tab: only the channels marked as favorites.
++    private let favoritesOnly: Bool
+     #if os(tvOS)
+     @Environment(\.requestSidebarFocus) private var requestSidebarFocus
+     @Environment(\.scenePhase) private var scenePhase
+@@ -57,6 +60,10 @@ struct ChannelsView: View {
+     private enum ChannelsDrawerKind { case group, profile }
+     #endif
+ 
++    init(favoritesOnly: Bool = false) {
++        self.favoritesOnly = favoritesOnly
++    }
++
+     /// Minimum 2 visible columns on iPhone, scales up for iPad / macOS / tvOS.
+     private var columns: [GridItem] {
+         #if os(tvOS)
+@@ -86,17 +93,21 @@ struct ChannelsView: View {
+     /// unfiltered source.
+     private var visibleChannels: [Channel] {
+         var result = epgCache.channels
++        if favoritesOnly {
++            let favoriteIds = favorites.channelIds
++            result = result.filter { favoriteIds.contains($0.id) }
++        }
+         #if DISPATCHERPVR
+-        if let profileId = appState.guideProfileFilter,
++        if !favoritesOnly, let profileId = appState.guideProfileFilter,
+            let profile = epgCache.channelProfiles.first(where: { $0.id == profileId }) {
+             let channelIds = Set(profile.channels)
+             result = result.filter { channelIds.contains($0.id) }
+-        } else if let groupId = appState.guideGroupFilter {
++        } else if !favoritesOnly, let groupId = appState.guideGroupFilter {
+             result = result.filter { $0.isMember(ofGroup: groupId) }
+         }
+         #else
+         // NextPVR has no channel profiles, but does have groups (#158).
+-        if let groupId = appState.guideGroupFilter {
++        if !favoritesOnly, let groupId = appState.guideGroupFilter {
+             result = result.filter { $0.isMember(ofGroup: groupId) }
+         }
+         #endif
+@@ -109,15 +120,23 @@ struct ChannelsView: View {
+     }
+ 
+     private var hasFilterData: Bool {
+-        !epgCache.channelProfiles.isEmpty || !populatedGroups.isEmpty
++        !favoritesOnly && (!epgCache.channelProfiles.isEmpty || !populatedGroups.isEmpty)
+     }
+ 
+     private var hasActiveFilters: Bool {
+-        appState.guideProfileFilter != nil ||
+-        appState.guideGroupFilter != nil ||
++        (!favoritesOnly && (appState.guideProfileFilter != nil || appState.guideGroupFilter != nil)) ||
+         !appState.guideChannelFilter.isEmpty
+     }
+ 
++    private var screenTitle: String {
++        if favoritesOnly { return "Favorites" }
++        return appState.guideGroupFilter != nil ? selectedGroupLabel : "All Channels"
++    }
++
++    private var screenKicker: String {
++        (favoritesOnly ? "Favorites" : "Channels") + " · \(visibleChannels.count)"
++    }
++
+     private var populatedGroups: [ChannelGroup] {
+         epgCache.channelGroups.filter { group in
+             epgCache.channels.contains { $0.isMember(ofGroup: group.id) }
+@@ -178,7 +197,7 @@ struct ChannelsView: View {
                  }
                  lastKnownFocusedChannelId = focusedChannelId
              }
@@ -382,7 +503,7 @@ index be402b7..abb392a 100644
                  // Any focus change (dpad move, programmatic reset, leaving the
                  // grid) invalidates the snapshot, so the move handler only ever
                  // matches when the press left focus where it was.
-@@ -195,18 +195,18 @@ struct ChannelsView: View {
+@@ -195,18 +214,18 @@ struct ChannelsView: View {
                  focusedChannelId = firstVisibleChannelId
                  await tickCurrentTime()
              }
@@ -404,7 +525,7 @@ index be402b7..abb392a 100644
                  guard let focusedChannelId else {
                      self.focusedChannelId = id
                      return
-@@ -215,7 +215,7 @@ struct ChannelsView: View {
+@@ -215,7 +234,7 @@ struct ChannelsView: View {
                      self.focusedChannelId = id
                  }
              }
@@ -413,11 +534,153 @@ index be402b7..abb392a 100644
                  // Entering from the sidebar: land on the first channel card no
                  // matter where the focus engine put focus. Set immediately
                  // (covers dpad entry, where content focus is already resolved)
+@@ -231,10 +250,7 @@ struct ChannelsView: View {
+         #elseif os(iOS)
+         NavigationStack {
+             content
+-            .midnightNavigationTitle(
+-                appState.guideGroupFilter != nil ? selectedGroupLabel : "All Channels",
+-                kicker: "Channels · \(visibleChannels.count)"
+-            )
++            .midnightNavigationTitle(screenTitle, kicker: screenKicker)
+             .accessibilityIdentifier("channels-view")
+             .toolbar {
+                 if hasFilterData {
+@@ -452,7 +468,7 @@ struct ChannelsView: View {
+ 
+     private var emptyStateBody: some View {
+         VStack(spacing: Theme.spacingMD) {
+-            Image(systemName: "tv")
++            Image(systemName: favoritesOnly ? "heart" : "tv")
+                 .font(.system(size: 48))
+                 .foregroundStyle(Theme.textTertiary)
+             Text(emptyTitle)
+@@ -463,6 +479,11 @@ struct ChannelsView: View {
+                     .font(.subheadline)
+                     .foregroundStyle(Theme.textSecondary)
+                     .multilineTextAlignment(.center)
++            } else if favoritesOnly && !hasActiveFilters {
++                Text("Tap the heart on a channel in Channels or in the Guide to add it here.")
++                    .font(.subheadline)
++                    .foregroundStyle(Theme.textSecondary)
++                    .multilineTextAlignment(.center)
+             }
+             if hasActiveFilters {
+                 Button("Clear Filters") {
+@@ -485,7 +506,8 @@ struct ChannelsView: View {
+     }
+ 
+     private var emptyTitle: String {
+-        hasActiveFilters ? "No channels match filters" : "No channels available"
++        if favoritesOnly && !hasActiveFilters { return "No favorites yet" }
++        return hasActiveFilters ? "No channels match filters" : "No channels available"
+     }
+ 
+     private var emptyContent: some View {
+@@ -562,8 +584,9 @@ struct ChannelsView: View {
+         LazyVGrid(columns: columns, spacing: Theme.spacingMD) {
+             ForEach(visibleChannels) { channel in
+                 phoneCard(for: channel)
+-                    #if DISPATCHERPVR
+                     .contextMenu {
++                        favoriteMenuButton(for: channel)
++                        #if DISPATCHERPVR
+                         if channel.isCatchup && channel.catchupDays > 0 {
+                             Button {
+                                 appState.selectedCatchupChannel = channel
+@@ -571,8 +594,8 @@ struct ChannelsView: View {
+                                 Label("Show Catch-up Programs", systemImage: "clock.arrow.circlepath")
+                             }
+                         }
++                        #endif
+                     }
+-                    #endif
+             }
+         }
+         .padding(Theme.spacingMD)
+@@ -1031,6 +1054,19 @@ struct ChannelsView: View {
+     #endif
+ 
+     #if os(iOS)
++    @ViewBuilder
++    private func favoriteMenuButton(for channel: Channel) -> some View {
++        let isFavorite = favorites.isFavorite(channel.id)
++        Button {
++            favorites.toggle(channel.id)
++        } label: {
++            Label(
++                isFavorite ? "Remove from Favorites" : "Add to Favorites",
++                systemImage: isFavorite ? "heart.slash" : "heart"
++            )
++        }
++    }
++
+     private func phoneCard(for channel: Channel) -> some View {
+         let program = epgCache.currentProgram(for: channel, at: now)
+         let rec = program.flatMap { recording(for: $0) }
+@@ -1044,6 +1080,8 @@ struct ChannelsView: View {
+             isCurrentlyRecording: rec?.recordingStatus == .recording,
+             canWatchFromStart: program.map { canWatchFromStart(channel: channel, program: $0, recording: rec) } ?? false,
+             showsRecord: !appState.hideRecordings,
++            isFavorite: favorites.isFavorite(channel.id),
++            onToggleFavorite: { favorites.toggle(channel.id) },
+             onWatch: { play(channel: channel) },
+             onWatchFromStart: {
+                 guard let program else { return }
+diff --git a/NexusPVR/Features/Channels/PhoneChannelCard.swift b/NexusPVR/Features/Channels/PhoneChannelCard.swift
+index 677fc01..bb948f6 100644
+--- a/NexusPVR/Features/Channels/PhoneChannelCard.swift
++++ b/NexusPVR/Features/Channels/PhoneChannelCard.swift
+@@ -23,6 +23,10 @@ struct PhoneChannelCard: View {
+     /// Whether "watch from the beginning" can play anything right now.
+     var canWatchFromStart = false
+     var showsRecord = true
++    /// Whether the channel is one of the user's favorites.
++    var isFavorite = false
++    /// Adds or removes the channel from the favorites; no heart without it.
++    var onToggleFavorite: (() -> Void)?
+     let onWatch: () -> Void
+     let onWatchFromStart: () -> Void
+     let onRecord: () -> Void
+@@ -44,6 +48,25 @@ struct PhoneChannelCard: View {
+         .background(MidnightPalette.cellRest)
+         .clipShape(shape)
+         .overlay { shape.strokeBorder(MidnightPalette.lineSoft, lineWidth: 1) }
++        .overlay(alignment: .topTrailing) { favoriteButton }
++    }
++
++    @ViewBuilder
++    private var favoriteButton: some View {
++        if let onToggleFavorite {
++            Button(action: onToggleFavorite) {
++                Image(systemName: isFavorite ? "heart.fill" : "heart")
++                    .font(.system(size: 14, weight: .bold))
++                    .foregroundStyle(isFavorite ? Theme.accent : MidnightPalette.ink)
++                    .frame(width: 34, height: 34)
++                    .background(Circle().fill(MidnightPalette.cellRest.opacity(0.85)))
++                    .contentShape(Circle())
++            }
++            .buttonStyle(.plain)
++            .padding(4)
++            .accessibilityLabel(isFavorite ? "Remove from Favorites" : "Add to Favorites")
++            .accessibilityIdentifier("channel-favorite-\(channel.id)")
++        }
+     }
+ 
+     private var summary: some View {
 diff --git a/NexusPVR/Features/Guide/GuideView.swift b/NexusPVR/Features/Guide/GuideView.swift
-index 2c1ed9d..341741a 100644
+index 2c1ed9d..25bfd94 100644
 --- a/NexusPVR/Features/Guide/GuideView.swift
 +++ b/NexusPVR/Features/Guide/GuideView.swift
-@@ -90,7 +90,7 @@ struct GuideView: View {
+@@ -15,6 +15,7 @@ struct GuideView: View {
+     @EnvironmentObject private var client: PVRClient
+     @EnvironmentObject private var appState: AppState
+     @EnvironmentObject private var epgCache: EPGCache
++    @ObservedObject private var favorites = FavoriteChannelsStore.shared
+     #if os(tvOS)
+     @Environment(\.requestSidebarFocus) private var requestSidebarFocus
+     #endif
+@@ -90,7 +91,7 @@ struct GuideView: View {
                  streamErrorMessage
              }
              #if os(macOS)
@@ -426,7 +689,7 @@ index 2c1ed9d..341741a 100644
                  if appState.showingCalendar {
                      calendarViewModel.epgCache = epgCache
                      calendarViewModel.client = client
-@@ -122,23 +122,23 @@ struct GuideView: View {
+@@ -122,23 +123,23 @@ struct GuideView: View {
                      viewModel.selectedProfileId = profileId
                  }
              }
@@ -455,7 +718,7 @@ index 2c1ed9d..341741a 100644
                  let newGroup = appState.guideGroupFilter
                  Task {
                      viewModel.selectedGroupId = newGroup
-@@ -147,10 +147,10 @@ struct GuideView: View {
+@@ -147,10 +148,10 @@ struct GuideView: View {
                      }
                  }
              }
@@ -468,7 +731,7 @@ index 2c1ed9d..341741a 100644
                  if groupId != nil {
                      viewModel.selectedProfileId = nil
                      appState.guideProfileFilter = nil
-@@ -158,7 +158,7 @@ struct GuideView: View {
+@@ -158,7 +159,7 @@ struct GuideView: View {
                  appState.guideGroupFilter = groupId
              }
              #if DISPATCHERPVR
@@ -477,7 +740,7 @@ index 2c1ed9d..341741a 100644
                  Task {
                      await epgCache.reloadData(using: client, profileId: profileId)
                      viewModel.showChannelSearch = epgCache.channels.count > 25
-@@ -175,10 +175,10 @@ struct GuideView: View {
+@@ -175,10 +176,10 @@ struct GuideView: View {
  
      private func lifecycleHandlers<Content: View>(_ content: Content) -> some View {
          content
@@ -490,7 +753,7 @@ index 2c1ed9d..341741a 100644
                  handlePlayerPresentationChange(isShowing: isShowing)
              }
      }
-@@ -282,7 +282,7 @@ struct GuideView: View {
+@@ -282,7 +283,7 @@ struct GuideView: View {
                      rootTopSafeArea = geo.safeAreaInsets.top
                      #endif
                  }
@@ -499,7 +762,7 @@ index 2c1ed9d..341741a 100644
                      #if os(iOS)
                      if UIDevice.current.userInterfaceIdiom != .phone {
                          rootLeadingSafeArea = new
-@@ -291,7 +291,7 @@ struct GuideView: View {
+@@ -291,7 +292,7 @@ struct GuideView: View {
                      rootLeadingSafeArea = new
                      #endif
                  }
@@ -508,7 +771,7 @@ index 2c1ed9d..341741a 100644
                      #if os(iOS)
                      if UIDevice.current.userInterfaceIdiom != .phone {
                          rootTopSafeArea = new
-@@ -311,15 +311,15 @@ struct GuideView: View {
+@@ -311,15 +312,15 @@ struct GuideView: View {
          .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
              schedulePhoneSafeAreaRefresh()
          }
@@ -527,7 +790,7 @@ index 2c1ed9d..341741a 100644
          #endif
      }
  
-@@ -705,6 +705,55 @@ struct GuideView: View {
+@@ -705,6 +706,55 @@ struct GuideView: View {
      @State private var hasCompletedInitialScroll = false
      @State private var initialScrollTask: Task<Void, Never>?
  
@@ -583,7 +846,7 @@ index 2c1ed9d..341741a 100644
      /// Recomputes which hour slots the grid should render, quantized to whole
      /// hours with one hour of slack on each side (#141).
      ///
-@@ -899,6 +948,9 @@ struct GuideView: View {
+@@ -899,6 +949,9 @@ struct GuideView: View {
                  .frame(minHeight: scrollViewHeight, alignment: .top)
                  #if os(iOS)
                  .background(ScrollViewDirectionalLock())
@@ -593,7 +856,7 @@ index 2c1ed9d..341741a 100644
                  #endif
                  #if os(macOS)
                  .modifier(MacScrollDirectionalLockModifier())
-@@ -910,6 +962,7 @@ struct GuideView: View {
+@@ -910,6 +963,7 @@ struct GuideView: View {
              .refreshable {
                  await refreshGuide()
              }
@@ -601,7 +864,7 @@ index 2c1ed9d..341741a 100644
              .onScrollGeometryChange(for: CGSize.self) { geo in
                  geo.containerSize
              } action: { _, new in
-@@ -923,48 +976,16 @@ struct GuideView: View {
+@@ -923,48 +977,16 @@ struct GuideView: View {
                  gridHorizontalOffset = new
                  updateVisibleHourWindow()
              }
@@ -652,7 +915,7 @@ index 2c1ed9d..341741a 100644
                  startInitialScroll(using: programProxy)
              }
              .onDisappear {
-@@ -995,10 +1016,10 @@ struct GuideView: View {
+@@ -995,10 +1017,10 @@ struct GuideView: View {
                  appState.clearCatchupGuideReturnTime(ifMatching: catchupReturnTime)
              }
              #endif
@@ -665,7 +928,7 @@ index 2c1ed9d..341741a 100644
                  #if os(macOS)
                  if newValue != nil, let time = scrollTargetTime {
                      Task { await scrollGrid(to: time) }
-@@ -1020,7 +1041,7 @@ struct GuideView: View {
+@@ -1020,7 +1042,7 @@ struct GuideView: View {
          .padding(.trailing, islandInsets.right)
          .ignoresSafeArea(.container, edges: UIDevice.current.userInterfaceIdiom == .phone ? .horizontal : [])
          #endif
@@ -674,7 +937,7 @@ index 2c1ed9d..341741a 100644
              if scenePhase == .active
                  && !preservesGuidePositionAfterCatchup
                  && appState.catchupGuideReturnTime == nil {
-@@ -1155,7 +1176,7 @@ struct GuideView: View {
+@@ -1155,7 +1177,7 @@ struct GuideView: View {
              }
              .contentShape(Rectangle())
              .focusable(true)
@@ -683,7 +946,7 @@ index 2c1ed9d..341741a 100644
                  guard newRow >= 0 else { return }
                  // Only scroll when focused row would be outside visible area
                  let maxTopRow = max(0, viewModel.channels.count - visibleRows)
-@@ -1176,7 +1197,7 @@ struct GuideView: View {
+@@ -1176,7 +1198,7 @@ struct GuideView: View {
                  handleTVSelect()
              }
          }
@@ -692,6 +955,32 @@ index 2c1ed9d..341741a 100644
              // Reset grid time window when date changes
              let calendar = Calendar.current
              if calendar.isDateInToday(newDate) {
+@@ -1855,6 +1877,25 @@ struct GuideView: View {
+         }
+         .buttonStyle(.plain)
+         .accessibilityIdentifier("guide-channel-\(channel.id)")
++        .overlay(alignment: .topTrailing) {
++            if favorites.isFavorite(channel.id) {
++                Image(systemName: "heart.fill")
++                    .font(.system(size: 8, weight: .bold))
++                    .foregroundStyle(Theme.accent)
++                    .padding(3)
++                    .allowsHitTesting(false)
++            }
++        }
++        .contextMenu {
++            Button {
++                favorites.toggle(channel.id)
++            } label: {
++                Label(
++                    favorites.isFavorite(channel.id) ? "Remove from Favorites" : "Add to Favorites",
++                    systemImage: favorites.isFavorite(channel.id) ? "heart.slash" : "heart"
++                )
++            }
++        }
+         #endif
+     }
+ 
 diff --git a/NexusPVR/Features/Guide/ProgramDetailView.swift b/NexusPVR/Features/Guide/ProgramDetailView.swift
 index debea5f..0dfbe98 100644
 --- a/NexusPVR/Features/Guide/ProgramDetailView.swift
@@ -1073,10 +1362,19 @@ index 601ff6b..b967bed 100644
          }
          #endif
 diff --git a/NexusPVR/Navigation/NavigationRouter.swift b/NexusPVR/Navigation/NavigationRouter.swift
-index dfa087a..5d0bb0b 100644
+index dfa087a..1732943 100644
 --- a/NexusPVR/Navigation/NavigationRouter.swift
 +++ b/NexusPVR/Navigation/NavigationRouter.swift
-@@ -345,7 +345,7 @@ struct IOSNavigation: View {
+@@ -253,6 +253,8 @@ struct IOSNavigation: View {
+                     }
+                 case .channels:
+                     ChannelsView()
++                case .favorites:
++                    ChannelsView(favoritesOnly: true)
+                 case .topics:
+                     TopicsView()
+                 case .calendar:
+@@ -345,7 +347,7 @@ struct IOSNavigation: View {
              }
          }
          .onAppear { sidebarSafeArea = Self.windowSafeArea }
@@ -1085,7 +1383,7 @@ index dfa087a..5d0bb0b 100644
          .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
              // The notification arrives before the interface has turned.
              Task {
-@@ -359,7 +359,7 @@ struct IOSNavigation: View {
+@@ -359,7 +361,7 @@ struct IOSNavigation: View {
                      .frame(width: sidebarWidth)
                      .background(Theme.surface)
                      .clipShape(
@@ -1094,7 +1392,7 @@ index dfa087a..5d0bb0b 100644
                              topLeadingRadius: 0,
                              bottomLeadingRadius: 0,
                              bottomTrailingRadius: Theme.cornerRadiusLG,
-@@ -448,7 +448,7 @@ struct IOSNavigation: View {
+@@ -448,7 +450,7 @@ struct IOSNavigation: View {
                  }
              }
          }
@@ -1103,7 +1401,7 @@ index dfa087a..5d0bb0b 100644
              withAnimation(.easeInOut(duration: 0.2)) {
                  showSearchDropdown = false
                  appState.isBottomBarHidden = false
-@@ -1104,7 +1104,7 @@ struct IOSNavigation: View {
+@@ -1104,7 +1106,7 @@ struct IOSNavigation: View {
                  .foregroundStyle(Theme.textSecondary)
  
              // Brighter than the default prompt, which fades into the glass.
@@ -1112,7 +1410,16 @@ index dfa087a..5d0bb0b 100644
                  .font(.archivo(14, .semibold))
                  .textFieldStyle(.plain)
                  .accessibilityIdentifier("global-search-field")
-@@ -1304,7 +1304,7 @@ struct TVOSNavigation: View {
+@@ -1272,6 +1274,8 @@ struct TVOSNavigation: View {
+                     GuideView(onRequestNavBarFocus: { focusSidebar() })
+                 case .channels:
+                     ChannelsView()
++                case .favorites:
++                    ChannelsView(favoritesOnly: true)
+                 case .recordings:
+                     RecordingsListView()
+                 #if DISPATCHERPVR
+@@ -1304,7 +1308,7 @@ struct TVOSNavigation: View {
          .onReceive(NotificationCenter.default.publisher(for: .preferencesDidSync)) { _ in
              guideSidebarPreferences = UserPreferences.load()
          }
@@ -1121,7 +1428,7 @@ index dfa087a..5d0bb0b 100644
              if newItem == nil {
                  // When sidebar loses focus, disable it so content can receive focus
                  sidebarEnabled = false
-@@ -1313,7 +1313,7 @@ struct TVOSNavigation: View {
+@@ -1313,7 +1317,7 @@ struct TVOSNavigation: View {
                  }
              }
          }
@@ -1130,3 +1437,94 @@ index dfa087a..5d0bb0b 100644
              if newTab != .settings {
                  appState.tvosBlocksSidebarExitCommand = false
                  appState.tvosSettingsHasPopup = false
+@@ -2074,6 +2078,8 @@ struct MacOSNavigation: View {
+                                 }
+                             case .channels:
+                                 ChannelsView()
++                            case .favorites:
++                                ChannelsView(favoritesOnly: true)
+                             case .topics:
+                                 TopicsView()
+                             case .calendar:
+diff --git a/NexusPVR/Navigation/Tab.swift b/NexusPVR/Navigation/Tab.swift
+index 08901d6..4902a32 100644
+--- a/NexusPVR/Navigation/Tab.swift
++++ b/NexusPVR/Navigation/Tab.swift
+@@ -10,6 +10,7 @@ import Foundation
+ enum Tab: String, Identifiable, Codable {
+     case guide = "Guide"
+     case channels = "Channels"
++    case favorites = "Favorites"
+     case recordings = "Recordings"
+     #if DISPATCHERPVR
+     /// Dispatcharr's on-demand library: movies and series (#17).
+@@ -32,6 +33,7 @@ enum Tab: String, Identifiable, Codable {
+         switch self {
+         case .guide: return "calendar"
+         case .channels: return "tv"
++        case .favorites: return "heart.fill"
+         case .topics: return "star.fill"
+         case .calendar: return "calendar.badge.clock"
+         case .search: return "magnifyingglass"
+@@ -87,7 +89,7 @@ enum Tab: String, Identifiable, Codable {
+     #if os(iOS)
+     /// Tabs shown in the iOS collapsible nav bar (search is integrated into the bar itself)
+     static func iOSTabs(userLevel: Int, hideRecordings: Bool = false, showsVOD: Bool = false) -> [Tab] {
+-        var cases: [Tab] = [.guide, .channels]
++        var cases: [Tab] = [.guide, .channels, .favorites]
+         if userLevel >= 1 && !hideRecordings { cases.append(.recordings) }
+         appendVOD(to: &cases, showsVOD: showsVOD)
+         cases.append(contentsOf: [.topics, .calendar, .downloads])
+diff --git a/NexusPVRTests/FavoriteChannelsStoreTests.swift b/NexusPVRTests/FavoriteChannelsStoreTests.swift
+new file mode 100644
+index 0000000..41294a1
+--- /dev/null
++++ b/NexusPVRTests/FavoriteChannelsStoreTests.swift
+@@ -0,0 +1,47 @@
++//
++//  FavoriteChannelsStoreTests.swift
++//  NexusPVRTests
++//
++//  Tests for the favorite channels store and the Favorites tab.
++//
++
++import Testing
++import Foundation
++@testable import NextPVR
++
++@MainActor
++struct FavoriteChannelsStoreTests {
++
++    private func makeDefaults() -> UserDefaults {
++        let name = "FavoriteChannelsStoreTests-\(UUID().uuidString)"
++        let defaults = UserDefaults(suiteName: name)!
++        defaults.removePersistentDomain(forName: name)
++        return defaults
++    }
++
++    @Test("Toggle adds and removes a favorite")
++    func toggle() {
++        let store = FavoriteChannelsStore(defaults: makeDefaults())
++        #expect(!store.isFavorite(7))
++        store.toggle(7)
++        #expect(store.isFavorite(7))
++        store.toggle(7)
++        #expect(!store.isFavorite(7))
++    }
++
++    @Test("Favorites persist across instances")
++    func persists() {
++        let defaults = makeDefaults()
++        FavoriteChannelsStore(defaults: defaults).setFavorite(true, channelId: 42)
++        #expect(FavoriteChannelsStore(defaults: defaults).isFavorite(42))
++    }
++
++    @Test("Favorites tab sits right after Channels on iOS")
++    func tabPosition() {
++        #if os(iOS)
++        let tabs = Tab.iOSTabs(userLevel: 10)
++        #expect(tabs.firstIndex(of: .favorites) == tabs.firstIndex(of: .channels).map { $0 + 1 })
++        #expect(Tab.favorites.label == "Favorites")
++        #endif
++    }
++}
